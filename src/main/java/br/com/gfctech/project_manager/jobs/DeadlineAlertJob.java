@@ -32,8 +32,14 @@ public class DeadlineAlertJob {
         this.days = props.tasks().deadlineAlertDays();
     }
 
+    // ShedLock só trava método void, por isso o agendado chama o run()
     @Scheduled(cron = "${worktrack.tasks.deadline-alert-cron}", zone = "America/Sao_Paulo")
     @SchedulerLock(name = "alerta-prazo", lockAtMostFor = "PT10M")
+    @Transactional(readOnly = true)
+    public void scheduledRun() {
+        run();
+    }
+
     @Transactional(readOnly = true)
     public int run() {
         LocalDate today = LocalDate.now(clock);
