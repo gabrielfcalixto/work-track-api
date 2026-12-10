@@ -1,71 +1,77 @@
 package br.com.gfctech.project_manager.service;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import br.com.gfctech.project_manager.dto.AcessDTO;
-import br.com.gfctech.project_manager.dto.AuthenticationDTO;
+import br.com.gfctech.project_manager.dto.LoginRequest;
+import br.com.gfctech.project_manager.dto.TokenResponse;
 import br.com.gfctech.project_manager.entity.UserEntity;
 import br.com.gfctech.project_manager.repository.UserRepository;
-import br.com.gfctech.project_manager.secury.jwt.JwtUtils;
-import jakarta.transaction.Transactional;
+import br.com.gfctech.project_manager.security.RateLimiter;
+import br.com.gfctech.project_manager.security.RefreshTokenService;
+import br.com.gfctech.project_manager.security.UserDetailsImpl;
+import br.com.gfctech.project_manager.security.jwt.JwtService;
 
 @Service
 public class AuthService {
 
-	@Autowired
-	private AuthenticationManager authenticatioManager;
-	
-	@Autowired
-	private JwtUtils jwtUtils;
+    private static final String LOGIN_SCOPE = "login";
 
-	@Autowired
-	private UserRepository userRepository;  // Injetando o repositório para salvar o usuário atualizado
+    private final AuthenticationManager authenticationManager;
+    private final JwtService jwtService;
+    private final RefreshTokenService refreshTokens;
+    private final RateLimiter rateLimiter;
+    private final UserRepository userRepository;
+    private final Clock clock;
 
-	@Transactional
-	public AcessDTO login(AuthenticationDTO authDto) {
-		
-		try {
-		//Cria mecanismo de credencial para o spring
-		UsernamePasswordAuthenticationToken userAuth = 
-				new UsernamePasswordAuthenticationToken(authDto.getLogin(), authDto.getPassword());
-		
-		//Prepara mecanismo para autenticacao
-		Authentication authentication = authenticatioManager.authenticate(userAuth);
-		
-		//Busca usuario logado
-		UserDetailsImpl userAuthenticate = (UserDetailsImpl)authentication.getPrincipal();
+    public AuthService(AuthenticationManager authenticationManager, JwtService jwtService,
+            RefreshTokenService refreshTokens, RateLimiter rateLimiter, UserRepository userRepository, Clock clock) {
+        this.authenticationManager = authenticationManager;
+        this.jwtService = jwtService;
+        this.refreshTokens = refreshTokens;
+        this.rateLimiter = rateLimiter;
+        this.userRepository = userRepository;
+        this.clock = clock;
+    }
 
-        UserEntity user = userAuthenticate.getUser();  
-		user.setUltimoLogin(LocalDateTime.now());  
-		userRepository.save(user);  
-		System.out.println("Ultimo Login Atualizado: " + user.getUltimoLogin());
+    @Transactional
+    public TokenResponse login(LoginRequest request, String clientIp) {
+        String limitKey = clientIp + ":" + request.login();
+        rateLimiter.checkAndCount(LOGIN_SCOPE, limitKey);
 
+        Authentication auth = authenticationManager.authenticate(
+                new UsernamePasswordAuthenticationToken(request.login(), request.password()));
+        UserDetailsImpl user = (UserDetailsImpl) auth.getPrincipal();
+        rateLimiter.reset(LOGIN_SCOPE, limitKey);
 
-		String token = jwtUtils.generateTokenFromUserDetailsImpl(userAuthenticate);
-		
-		AcessDTO accessDto = new AcessDTO(token);
-		
-		return accessDto;
-		
-		} catch (BadCredentialsException e) {
-			// Caso as credenciais estejam erradas
-			return new AcessDTO("Credenciais inválidas");
-		} catch (Exception e) {
-			// Erro interno
-			return new AcessDTO("Erro interno no servidor");
-		}
-	}
+        userRepository.findById(user.id()).ifPresent(u -> u.setUltimoLogin(LocalDateTime.now(clock)));
+        return tokensFor(user);
+    }
 
-	public UserEntity getAuthenticatedUser() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        return (UserEntity) authentication.getPrincipal();  // Obtém o usuário autenticado
+    /** Troca um refresh token válido por um par novo (rotação). */
+    @Transactional(readOnly = true)
+    public TokenResponse refresh(String refreshToken) {
+        Long userId = refreshTokens.consume(refreshToken)
+                .orElseThrow(() -> new BadCredentialsException("Refresh token inválido ou expirado"));
+        UserEntity user = userRepository.findById(userId)
+                .filter(UserEntity::isActive)
+                .orElseThrow(() -> new BadCredentialsException("Usuário inativo"));
+        return tokensFor(UserDetailsImpl.from(user));
+    }
+
+    public void logout(String refreshToken) {
+        refreshTokens.revoke(refreshToken);
+    }
+
+    private TokenResponse tokensFor(UserDetailsImpl user) {
+        return new TokenResponse(jwtService.generate(user), refreshTokens.issue(user.id()),
+                jwtService.getTtl().toSeconds());
     }
 }

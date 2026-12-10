@@ -1,184 +1,203 @@
 package br.com.gfctech.project_manager.service;
 
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.stream.Collectors;
-import org.springframework.beans.factory.annotation.Autowired;
+
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import br.com.gfctech.project_manager.audit.Audited;
 import br.com.gfctech.project_manager.dto.UserDTO;
 import br.com.gfctech.project_manager.entity.UserEntity;
 import br.com.gfctech.project_manager.entity.UserEntity.Role;
+import br.com.gfctech.project_manager.exceptions.BusinessException;
 import br.com.gfctech.project_manager.exceptions.UsuarioNaoEncontradoException;
+import br.com.gfctech.project_manager.mail.EmailMessage;
+import br.com.gfctech.project_manager.mail.EmailService;
 import br.com.gfctech.project_manager.repository.UserRepository;
-import org.apache.commons.lang3.RandomStringUtils;
-
+import br.com.gfctech.project_manager.security.CurrentUser;
 
 @Service
 public class UserService {
-    @Autowired
-    private UserRepository userRepository;
 
-    @Autowired
-    private EmailService emailService;
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final int RESET_CODE_MINUTES = 15;
+    private static final int FIRST_ACCESS_CODE_HOURS = 24;
 
-    @Autowired
-    private PasswordEncoder passwordEncoder;
+    private final UserRepository userRepository;
+    private final EmailService emailService;
+    private final PasswordEncoder passwordEncoder;
+    private final CurrentUser currentUser;
+    private final Clock clock;
 
-	public List<UserDTO> getAllUsers() {
-		List<UserEntity> users = userRepository.findAll(); // Obtém todos os usuários do repositório
-		return users.stream() // Cria um fluxo de usuários
-					.map(user -> new UserDTO(user)) // Mapeia cada usuário para um UserDTO
-					.collect(Collectors.toList()); // Coleta os DTOs em uma lista
-	}
-
-    public void addUser(UserDTO addUser) {
-
-        if(userRepository.findByEmail(addUser.getEmail()).isPresent()){
-            throw new IllegalArgumentException("O e-mail já está em uso.");
-        }
-
-        String senhaGerada = RandomStringUtils.randomAlphanumeric(8); // Gera uma senha aleatória
-        // Cria a entidade do usuário
-        UserEntity user = new UserEntity();
-        user.setName(addUser.getName());
-        user.setLogin(addUser.getLogin());
-        user.setEmail(addUser.getEmail());
-        user.setRole(Role.valueOf(addUser.getRole()));
-        user.setPassword(passwordEncoder.encode(senhaGerada));
-        userRepository.save(user);
-
-        // Envia a senha no email para o usuário
-        String assunto = "Login no HardProject";
-        String mensagem = "Olá Sr(a). " + user.getName() + ",\n\n"
-                + "Seu cadastro foi realizado com sucesso no HardProject. Segue abaixo sua senha para entrar no sistema:\n\n"
-                + "Senha: " + senhaGerada + "\n\n"
-                + "Recomendamos que você altere sua senha após o primeiro login.";
-
-        emailService.enviarEmailTexto(user.getEmail(), assunto, mensagem);
-    }
-    @Transactional
-    public UserDTO updateUser(Long id, UserDTO userDTO) {
-        UserEntity existingUser = userRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("User not found with ID: " + id));
-
-        existingUser.setName(userDTO.getName());
-        existingUser.setLogin(userDTO.getLogin());
-        existingUser.setEmail(userDTO.getEmail());
-        existingUser.setRole(Role.valueOf(userDTO.getRole())); 
-        existingUser.setPassword(userDTO.getPassword());
-        // Atualize outros campos conforme necessário
-        return new UserDTO(userRepository.save(existingUser));
+    public UserService(UserRepository userRepository, EmailService emailService, PasswordEncoder passwordEncoder,
+            CurrentUser currentUser, Clock clock) {
+        this.userRepository = userRepository;
+        this.emailService = emailService;
+        this.passwordEncoder = passwordEncoder;
+        this.currentUser = currentUser;
+        this.clock = clock;
     }
 
-    @Transactional
-    public UserDTO updatePermissions(Long id, String role) {
-        UserEntity user = userRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("User not found with ID: " + id));
-        
-        try {
-            // Converte a String recebida para Enum (garante que está maiúscula)
-            user.setRole(UserEntity.Role.valueOf(role.toUpperCase()));
-        } catch (IllegalArgumentException e) {
-            throw new RuntimeException("Invalid role: " + role + ". Allowed values: ADMIN, MANAGER, USER");
-        }
-    
-        return new UserDTO(userRepository.save(user));
+    @Transactional(readOnly = true)
+    public List<UserDTO> getAllUsers() {
+        return userRepository.findAll().stream().map(UserDTO::new).toList();
     }
-    
 
-    @Transactional
-    public void deleteUser(Long id) {
-        UserEntity user = userRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Usuário não encontrado: " + id));
-        userRepository.delete(user);
-    }
+    @Transactional(readOnly = true)
     public UserDTO getUserById(Long id) {
-        return userRepository.findById(id)
-            .map(UserDTO::new) // Usa o construtor corrigido
-            .orElseThrow(() -> new RuntimeException("Usuário não encontrado"));
+        return new UserDTO(find(id));
+    }
+
+    /**
+     * Cria o usuário sem senha e manda um código de primeiro acesso por e-mail.
+     * (Antes a senha era gerada e enviada em texto puro no e-mail.)
+     */
+    @Transactional
+    @Audited(action = "USUARIO_CRIADO", entity = "USUARIO")
+    public UserDTO addUser(UserDTO dto) {
+        if (userRepository.existsByEmail(dto.getEmail())) {
+            throw new BusinessException("O e-mail já está em uso.");
+        }
+        if (userRepository.existsByLogin(dto.getLogin())) {
+            throw new BusinessException("O login já está em uso.");
+        }
+        UserEntity user = new UserEntity(dto.getName(), dto.getLogin(), dto.getEmail(),
+                dto.getRole() == null ? Role.USER : Role.valueOf(dto.getRole()));
+        user.setJoinDate(LocalDate.now(clock));
+        String code = newCode();
+        user.setResetPasswordCode(passwordEncoder.encode(code));
+        user.setCodeExpirationDate(LocalDateTime.now(clock).plusHours(FIRST_ACCESS_CODE_HOURS));
+        userRepository.save(user);
+
+        emailService.sendAfterCommit(EmailMessage.text(user.getEmail(), "Bem-vindo ao WorkTrack", """
+                Olá, %s!
+
+                Seu acesso ao WorkTrack foi criado. Seu login é: %s
+
+                Para definir sua senha, use a opção "Esqueci minha senha" na tela de login
+                com este código: %s (válido por %d horas).
+                """.formatted(user.getName(), user.getLogin(), code, FIRST_ACCESS_CODE_HOURS)));
+        return new UserDTO(user);
+    }
+
+    /** Atualiza dados cadastrais. Papel e senha têm endpoints próprios. */
+    @Transactional
+    @Audited(action = "USUARIO_ATUALIZADO", entity = "USUARIO")
+    public UserDTO updateUser(Long id, UserDTO dto) {
+        UserEntity user = find(id);
+        userRepository.findByEmail(dto.getEmail())
+                .filter(other -> !other.getId().equals(id))
+                .ifPresent(other -> { throw new BusinessException("O e-mail já está em uso."); });
+        user.setName(dto.getName());
+        user.setLogin(dto.getLogin());
+        user.setEmail(dto.getEmail());
+        if (dto.getRole() != null && currentUser.require().isAdmin()) {
+            user.setRole(Role.valueOf(dto.getRole()));
+        }
+        return new UserDTO(user);
     }
 
     @Transactional
-    public void changePassword(Long userId, String oldPassword, String newPassword) {
-        // Recupera o usuário pelo ID
-        UserEntity user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("Usuário não encontrado com o ID: " + userId));
-        
-        // Verifica se a senha antiga fornecida está correta
-        if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
-            throw new RuntimeException("A senha antiga fornecida está incorreta.");
+    @Audited(action = "PERMISSAO_ALTERADA", entity = "USUARIO")
+    public UserDTO updatePermissions(Long id, String role) {
+        if (currentUser.isSelf(id)) {
+            throw new BusinessException("Você não pode alterar a própria permissão.");
         }
-
-        // Verifica se a nova senha é diferente da atual
-        if (oldPassword.equals(newPassword)) {
-            throw new RuntimeException("A nova senha deve ser diferente da senha antiga.");
+        UserEntity user = find(id);
+        try {
+            user.setRole(Role.valueOf(role.toUpperCase()));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IllegalArgumentException("Permissão inválida: " + role + ". Use ADMIN, MANAGER ou USER.");
         }
-
-        // Codifica a nova senha
-        user.setPassword(passwordEncoder.encode(newPassword));
-
-        // Salva o usuário com a nova senha
-        userRepository.save(user);
-
-        // Envia e-mail de confirmação (opcional)
-        String assunto = "Senha alterada com sucesso";
-        String mensagem = "Olá " + user.getName() + ",\n\n"
-                + "Sua senha foi alterada com sucesso.\n\n"
-                + "Se você não solicitou essa alteração, entre em contato conosco imediatamente.";
-
-        emailService.enviarEmailTexto(user.getEmail(), assunto, mensagem);
+        return new UserDTO(user);
     }
 
+    /**
+     * Não apaga de verdade: usuário com horas lançadas e faturas emitidas
+     * precisa continuar existindo no histórico. Só perde o acesso.
+     */
+    @Transactional
+    @Audited(action = "USUARIO_DESATIVADO", entity = "USUARIO")
+    public void deleteUser(Long id) {
+        if (currentUser.isSelf(id)) {
+            throw new BusinessException("Você não pode desativar o próprio usuário.");
+        }
+        find(id).setActive(false);
+    }
+
+    @Transactional
+    @Audited(action = "USUARIO_REATIVADO", entity = "USUARIO")
+    public UserDTO reactivate(Long id) {
+        UserEntity user = find(id);
+        user.setActive(true);
+        return new UserDTO(user);
+    }
+
+    @Transactional
+    @Audited(action = "SENHA_ALTERADA", entity = "USUARIO")
+    public void changePassword(Long userId, String oldPassword, String newPassword) {
+        UserEntity user = find(userId);
+        if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
+            throw new BusinessException("A senha atual está incorreta.");
+        }
+        if (oldPassword.equals(newPassword)) {
+            throw new BusinessException("A nova senha deve ser diferente da atual.");
+        }
+        user.setPassword(passwordEncoder.encode(newPassword));
+        emailService.sendAfterCommit(EmailMessage.text(user.getEmail(), "Sua senha foi alterada", """
+                Olá, %s.
+
+                A senha da sua conta no WorkTrack acabou de ser alterada.
+                Se não foi você, fale com o administrador.
+                """.formatted(user.getName())));
+    }
+
+    /**
+     * Gera o código de recuperação. Se o e-mail não existe, não faz nada e não avisa:
+     * responder "usuário não encontrado" deixa qualquer um descobrir quem tem conta.
+     */
     @Transactional
     public void generatePasswordResetCode(String email) {
-        // Verifica se o usuário existe
-        UserEntity user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new UsuarioNaoEncontradoException("Usuário não encontrado com o e-mail: " + email));
+        userRepository.findByEmail(email).filter(UserEntity::isActive).ifPresent(user -> {
+            String code = newCode();
+            user.setResetPasswordCode(passwordEncoder.encode(code)); // código também não fica em texto puro
+            user.setCodeExpirationDate(LocalDateTime.now(clock).plusMinutes(RESET_CODE_MINUTES));
+            emailService.sendAfterCommit(EmailMessage.text(user.getEmail(), "Recuperação de senha", """
+                    Olá, %s.
 
-        //código numérico de 6 dígitos
-        String resetCode = RandomStringUtils.randomNumeric(6);
-
-        //expiração do código 15 minutos
-        LocalDateTime expirationDate = LocalDateTime.now().plusMinutes(15);
-
-        // Salva o código e a data de expiração no banco
-        user.setResetPasswordCode(resetCode);
-        user.setCodeExpirationDate(expirationDate);
-        userRepository.save(user);
-
-        String assunto = "Recuperação de Senha - HardProject";
-        String mensagem = "Olá " + user.getName() + ",\n\n"
-                + "Você solicitou a recuperação de senha. Aqui está o seu código de verificação:\n\n"
-                + "Código de recuperação: " + resetCode + "\n\n"
-                + "O código é válido por 15 minutos.";
-
-        emailService.enviarEmailTexto(user.getEmail(), assunto, mensagem);
+                    Seu código de recuperação é: %s
+                    Ele vale por %d minutos.
+                    """.formatted(user.getName(), code, RESET_CODE_MINUTES)));
+        });
     }
 
     @Transactional
     public void resetPassword(String email, String code, String newPassword) {
-        // Verifica se o usuário existe
         UserEntity user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new UsuarioNaoEncontradoException("Usuário não encontrado com o e-mail: " + email));
-
-        // Verifica se o código de reset existe e é válido
-        if (user.getResetPasswordCode() == null || !user.getResetPasswordCode().equals(code)) {
-            throw new IllegalArgumentException("Código inválido.");
+                .orElseThrow(() -> new BusinessException("Código inválido ou expirado."));
+        boolean valid = user.getResetPasswordCode() != null
+                && user.getCodeExpirationDate() != null
+                && user.getCodeExpirationDate().isAfter(LocalDateTime.now(clock))
+                && passwordEncoder.matches(code, user.getResetPasswordCode());
+        if (!valid) {
+            throw new BusinessException("Código inválido ou expirado.");
         }
-
-        // Verifica se a data de expiração existe e não expirou
-        if (user.getCodeExpirationDate() == null || user.getCodeExpirationDate().isBefore(LocalDateTime.now())) {
-            throw new IllegalArgumentException("Código expirado. Solicite novamente.");
-        }
-
-        // Atualiza a senha
         user.setPassword(passwordEncoder.encode(newPassword));
-        user.setResetPasswordCode(null); // Limpa o código após o uso
-        user.setCodeExpirationDate(null); // Limpa a data de expiração
-        userRepository.save(user);
+        user.setResetPasswordCode(null);
+        user.setCodeExpirationDate(null);
+    }
+
+    private UserEntity find(Long id) {
+        return userRepository.findById(id)
+                .orElseThrow(() -> new UsuarioNaoEncontradoException("Usuário não encontrado: " + id));
+    }
+
+    private static String newCode() {
+        return String.format("%06d", RANDOM.nextInt(1_000_000));
     }
 }
-
-
