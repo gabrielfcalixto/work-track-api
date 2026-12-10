@@ -49,8 +49,15 @@ spring:
       mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
       mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
 
+logging:
+  pattern:
+    # requestId do MDC em toda linha de log
+    level: "%5p [%X{requestId:-}]"
+
 server:
   shutdown: graceful
+  # atrás do nginx do docker-compose: usa o X-Forwarded-For pra saber o IP real (rate limit)
+  forward-headers-strategy: framework
   error:
     include-stacktrace: never
 
@@ -109,3 +116,5 @@ worktrack:
       inscricao-municipal: ${PRESTADOR_IM:123456}
       codigo-municipio: ${PRESTADOR_COD_MUNICIPIO:4106902}
       item-lista-servico: "01.07"
+  scheduling:
+    enabled: true
