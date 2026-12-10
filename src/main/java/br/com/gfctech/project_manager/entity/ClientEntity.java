@@ -1,14 +1,20 @@
 package br.com.gfctech.project_manager.entity;
 
-import jakarta.persistence.*;
-import lombok.*;
-import java.util.List;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 @Entity
-@Table(name = "GFC_CLIENTS")
-@Data
+@Table(name = "gfc_clients")
+@Getter
+@Setter
 @NoArgsConstructor
-@AllArgsConstructor
 public class ClientEntity {
 
     @Id
@@ -23,7 +29,7 @@ public class ClientEntity {
 
     private String razaoSocial;
 
-    @Column(nullable = false, unique = true)
+    @Column(unique = true)
     private String cpf;
 
     @Column(nullable = false)
@@ -32,11 +38,23 @@ public class ClientEntity {
     @Column(nullable = false)
     private String phone;
 
-    @Column
     private String address;
 
-    
+    /** CNPJ ou CPF só com dígitos, do jeito que a NFS-e pede. */
+    public String documento() {
+        String doc = cnpj != null && !cnpj.isBlank() ? cnpj : cpf;
+        return doc == null ? null : doc.replaceAll("\\D", "");
+    }
 
-    @OneToMany(mappedBy = "client", cascade = CascadeType.ALL)
-    private List<ProjectEntity> projects;
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof ClientEntity other)) return false;
+        return id != null && id.equals(other.id);
+    }
+
+    @Override
+    public int hashCode() {
+        return getClass().hashCode();
+    }
 }
