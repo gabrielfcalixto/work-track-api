@@ -77,9 +77,14 @@ public class TimeEntryService {
         entry.setEntryDate(dto.getEntryDate());
         entry.setStartTime(dto.getStartTime());
         entry.setEndTime(dto.getEndTime());
-        entry = timeEntryRepository.save(entry);
 
-        taskRepository.addHours(task.getId(), entry.getTotalHours());
+        // A ordem aqui importa. O INSERT do lançamento pega um lock compartilhado na
+        // tarefa (checagem da FK) e o UPDATE precisa de lock exclusivo nela. Com o
+        // INSERT primeiro, duas pessoas lançando na mesma tarefa davam deadlock no MySQL
+        // (o TimeEntryConcurrencyIT pegou isso). Fazendo o UPDATE antes, quem chega
+        // depois só espera.
+        taskRepository.addHours(task.getId(), entry.calculateHours());
+        entry = timeEntryRepository.save(entry);
         return new TimeEntryDTO(entry);
     }
 

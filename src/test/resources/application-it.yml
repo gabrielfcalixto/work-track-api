@@ -1,0 +1,16 @@
+worktrack:
+  security:
+    jwt:
+      # chave só de teste (64 bytes zerados em base64)
+      secret: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==
+  outbox:
+    poll-interval: 200ms
+  demo:
+    enabled: false
+  mail:
+    from: teste@worktrack.local
+
+spring:
+  mail:
+    host: localhost
+    port: 3025
