@@ -1,22 +1,29 @@
 package br.com.gfctech.project_manager.controller;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
 import br.com.gfctech.project_manager.dto.ProfileDTO;
 import br.com.gfctech.project_manager.service.ProfileService;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
 @RequestMapping("/profile")
-@CrossOrigin("http://localhost:4200")
+@Tag(name = "Perfil")
 public class ProfileController {
 
-    @Autowired
-    private ProfileService profileService;
+    private final ProfileService profileService;
+
+    public ProfileController(ProfileService profileService) {
+        this.profileService = profileService;
+    }
 
     @GetMapping("/{userId}")
-    public ResponseEntity<ProfileDTO> getProfile(@PathVariable Long userId) {
-        ProfileDTO profile = profileService.getProfile(userId);
-        return ResponseEntity.ok(profile);
+    @PreAuthorize("@authz.isSelfOrManager(#userId)")
+    public ProfileDTO getProfile(@PathVariable Long userId) {
+        return profileService.getProfile(userId);
     }
 }

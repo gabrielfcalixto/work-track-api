@@ -1,30 +1,38 @@
 package br.com.gfctech.project_manager.controller;
 
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
-import br.com.gfctech.project_manager.dto.TaskDTO;
-import br.com.gfctech.project_manager.entity.TaskEntity;
-import br.com.gfctech.project_manager.enums.TaskStatus;
-import br.com.gfctech.project_manager.service.TaskService;
-import br.com.gfctech.project_manager.service.UserService;
-
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import br.com.gfctech.project_manager.dto.TaskDTO;
+import br.com.gfctech.project_manager.enums.TaskStatus;
+import br.com.gfctech.project_manager.service.TaskService;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+
 @RestController
-@RequestMapping(value = "/task")
-@CrossOrigin(origins = "http://localhost:4200") // Permite requisições do frontend
+@RequestMapping("/task")
+@Tag(name = "Tarefas")
 public class TaskController {
 
-    @Autowired
-    private TaskService taskService;
+    private final TaskService taskService;
 
-    
-        // Construtor para injeção de dependência
     public TaskController(TaskService taskService) {
-            this.taskService = taskService;
-        }
+        this.taskService = taskService;
+    }
 
     @GetMapping
     public List<TaskDTO> getAllTasks() {
@@ -37,43 +45,40 @@ public class TaskController {
     }
 
     @GetMapping("/usertask/{userId}")
-    public ResponseEntity<List<TaskDTO>> getTasksByUserId(@PathVariable Long userId) {
-        List<TaskDTO> tasks = taskService.getTasksByUserId(userId);
-        return ResponseEntity.ok(tasks);
+    @PreAuthorize("@authz.isSelfOrManager(#userId)")
+    public List<TaskDTO> getTasksByUserId(@PathVariable Long userId) {
+        return taskService.getTasksByUserId(userId);
     }
+
     @PostMapping("/add")
-    public TaskDTO addTask(@RequestBody TaskDTO taskDTO) {  
-        return taskService.addTask(taskDTO);
+    @ResponseStatus(HttpStatus.CREATED)
+    public TaskDTO addTask(@Valid @RequestBody TaskDTO task) {
+        return taskService.addTask(task);
     }
 
     @PutMapping("/{id}")
-    public TaskDTO updateTask(@PathVariable Long id, @RequestBody TaskDTO taskDTO) {  
-        return taskService.updateTask(id, taskDTO);
+    public TaskDTO updateTask(@PathVariable Long id, @Valid @RequestBody TaskDTO task) {
+        return taskService.updateTask(id, task);
     }
 
-   @PatchMapping("/update-status/{id}")
-    public TaskDTO updateStatus(@PathVariable Long id, @RequestBody Map<String, String> update) {
-        TaskStatus newStatus;
+    @PatchMapping("/update-status/{id}")
+    public TaskDTO updateStatus(@PathVariable Long id, @RequestBody Map<String, String> body) {
+        String status = body.get("status");
         try {
-            newStatus = TaskStatus.valueOf(update.get("status").toUpperCase()); // Converte para maiúsculas para garantir a correspondência correta
-        } catch (IllegalArgumentException e) {
-            throw new RuntimeException("Status inválido: " + update.get("status"));
+            return taskService.updateTaskStatus(id, TaskStatus.valueOf(status.toUpperCase()));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IllegalArgumentException("Status inválido: " + status);
         }
-        return taskService.updateTaskStatus(id, newStatus);
     }
 
     @DeleteMapping("/{id}")
-    public void deleteTask(@PathVariable Long id) {
+    public ResponseEntity<Void> deleteTask(@PathVariable Long id) {
         taskService.deleteTask(id);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{taskId}/assign-user")
-    public ResponseEntity<?> assignUserToTask(@PathVariable Long taskId, @RequestBody Map<String, Long> payload) {
-        Long userId = payload.get("userId");
-        taskService.assignUserToTask(taskId, userId);
-        return ResponseEntity.ok().build();
+    public TaskDTO assignUserToTask(@PathVariable Long taskId, @RequestBody Map<String, Long> body) {
+        return taskService.assignUserToTask(taskId, body.get("userId"));
     }
-
-
-    
 }

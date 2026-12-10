@@ -1,124 +1,106 @@
 package br.com.gfctech.project_manager.service;
 
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.EnumMap;
+import java.util.Map;
+
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import br.com.gfctech.project_manager.config.CacheNames;
 import br.com.gfctech.project_manager.dto.DashboardDTO;
-import br.com.gfctech.project_manager.entity.*;
 import br.com.gfctech.project_manager.enums.TaskStatus;
 import br.com.gfctech.project_manager.repository.ProjectRepository;
 import br.com.gfctech.project_manager.repository.TaskRepository;
 import br.com.gfctech.project_manager.repository.TimeEntryRepository;
 import br.com.gfctech.project_manager.repository.UserRepository;
-import org.springframework.stereotype.Service;
+import br.com.gfctech.project_manager.security.UserDetailsImpl;
 
-import java.time.LocalDate;
-import java.util.EnumMap;
-import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
-
+/**
+ * Os números do dashboard são consultas de agregação que o front chama a cada tela aberta.
+ * Ficam em cache no Redis por 5 minutos e o cache é limpo quando alguém lança horas.
+ */
 @Service
+@Transactional(readOnly = true)
 public class DashboardService {
 
     private final ProjectRepository projectRepository;
     private final TaskRepository taskRepository;
     private final TimeEntryRepository timeEntryRepository;
     private final UserRepository userRepository;
+    private final Clock clock;
 
-    public DashboardService(ProjectRepository projectRepository, TaskRepository taskRepository, 
-                            TimeEntryRepository timeEntryRepository, UserRepository userRepository) {
+    public DashboardService(ProjectRepository projectRepository, TaskRepository taskRepository,
+            TimeEntryRepository timeEntryRepository, UserRepository userRepository, Clock clock) {
         this.projectRepository = projectRepository;
         this.taskRepository = taskRepository;
         this.timeEntryRepository = timeEntryRepository;
         this.userRepository = userRepository;
+        this.clock = clock;
     }
 
-    public DashboardDTO getDashboardData(UserEntity user) {
+    @Cacheable(cacheNames = CacheNames.DASHBOARD, key = "'resumo:' + #user.id()")
+    public DashboardDTO getDashboardData(UserDetailsImpl user) {
         DashboardDTO dashboard = new DashboardDTO();
-
-        switch (user.getRole()) {
-            case USER:
-                dashboard.setTotalHoursWorked(
-                        timeEntryRepository.sumHoursByUser(user.getId())
-                );
-                dashboard.setProjectsManaged(
-                    projectRepository.countProjectsByManager(user)
-                );
-
-                break;
-
-            case MANAGER:
-                dashboard.setProjectsManaged(
-                        projectRepository.countByManager(user)
-                );
-                dashboard.setTasksCreated(
-                        taskRepository.countByProjectManager(user)
-                );
-                dashboard.setProjectsManaged(
-                        projectRepository.countProjectsByManager(user)
-                    );
-
-                break;
-
-            case ADMIN:
+        switch (user.role()) {
+            case USER -> {
+                dashboard.setTotalHoursWorked(timeEntryRepository.sumHoursByUser(user.id()));
+                dashboard.setTasksInProgress(taskRepository.countByUserAndStatus(user.id(), TaskStatus.EM_ANDAMENTO));
+            }
+            case MANAGER -> {
+                var manager = userRepository.getReferenceById(user.id());
+                dashboard.setProjectsManaged(projectRepository.countByManager(manager));
+                dashboard.setTasksCreated(taskRepository.countByProjectManager(manager));
+            }
+            case ADMIN -> {
                 dashboard.setTotalUsers(userRepository.count());
                 dashboard.setTotalProjects(projectRepository.count());
                 dashboard.setTotalTasks(taskRepository.count());
-                break;
+            }
         }
-
         return dashboard;
     }
 
+    @Cacheable(cacheNames = CacheNames.DASHBOARD, key = "'horas:' + #userId")
     public Double getUserHours(Long userId) {
         return timeEntryRepository.sumHoursByUser(userId);
     }
-    
+
+    @Cacheable(cacheNames = CacheNames.DASHBOARD, key = "'horas-mes:' + #userId")
     public Double getTotalHoursMonth(Long userId) {
-        // Lógica para calcular as horas lançadas no mês atual
-        LocalDate currentDate = LocalDate.now();
-        return timeEntryRepository.sumHoursForUserInMonth(userId, currentDate.getMonthValue(), currentDate.getYear());
+        YearMonth month = YearMonth.now(clock);
+        LocalDate from = month.atDay(1);
+        return timeEntryRepository.sumHoursByUserBetween(userId, from, month.atEndOfMonth());
     }
-    
 
     public Long getPendingTasksCount(Long userId) {
-        // Lógica para contar as tarefas pendentes
-        return taskRepository.countPendingTasks(userId);
+        return taskRepository.countByUserAndStatus(userId, TaskStatus.NAO_INICIADA);
     }
 
+    /** Antes comparava com 'COMPLETA', que não existe no enum, e sempre dava zero. */
     public Long getCompletedTasksCount(Long userId) {
-        // Lógica para contar as tarefas completadas
-        return taskRepository.countCompletedTasks(userId);
+        return taskRepository.countByUserAndStatus(userId, TaskStatus.CONCLUIDA);
     }
 
     public Long getOngoingTasksCount(Long userId) {
-        // Lógica para contar as tarefas em andamento
-        return taskRepository.countOngoingTasks(userId);
+        return taskRepository.countByUserAndStatus(userId, TaskStatus.EM_ANDAMENTO);
     }
 
-    public Long countProjectsByManager(UserEntity manager) {
-        return projectRepository.countProjectsByManager(manager);
+    public Long countProjectsByManager(Long managerId) {
+        return projectRepository.countByManagerId(managerId);
     }
-    
 
     public Map<TaskStatus, Long> getTaskDistribution(Long userId) {
-    List<Object[]> results = taskRepository.countTasksByStatus(userId);
-    Map<TaskStatus, Long> taskDistribution = new EnumMap<>(TaskStatus.class);
-
-    // Inicializa com 0 pra garantir que todos os status apareçam
-    for (TaskStatus status : TaskStatus.values()) {
-        taskDistribution.put(status, 0L);
+        Map<TaskStatus, Long> distribution = new EnumMap<>(TaskStatus.class);
+        for (TaskStatus status : TaskStatus.values()) {
+            distribution.put(status, 0L);
+        }
+        for (Object[] row : taskRepository.countTasksByStatus(userId)) {
+            distribution.put((TaskStatus) row[0], (Long) row[1]);
+        }
+        return distribution;
     }
-
-    // Popula com os dados reais
-    for (Object[] result : results) {
-        TaskStatus status = (TaskStatus) result[0];
-        Long count = (Long) result[1];
-        taskDistribution.put(status, count);
-    }
-
-    return taskDistribution;
-}
-
-
-
-
 }
