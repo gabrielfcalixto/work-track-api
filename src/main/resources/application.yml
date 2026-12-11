@@ -1,0 +1,120 @@
+spring:
+  application:
+    name: work-track-api
+  threads:
+    virtual:
+      enabled: true
+
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/worktrack?serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DB_USERNAME:worktrack}
+    password: ${DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  flyway:
+    enabled: true
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  cache:
+    type: redis
+    redis:
+      time-to-live: 5m
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: work-track-api
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+    listener:
+      ack-mode: record
+
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+
+logging:
+  pattern:
+    # requestId do MDC em toda linha de log
+    level: "%5p [%X{requestId:-}]"
+
+server:
+  shutdown: graceful
+  # atrás do nginx do docker-compose: usa o X-Forwarded-For pra saber o IP real (rate limit)
+  forward-headers-strategy: framework
+  error:
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  observations:
+    key-values:
+      application: work-track-api
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+worktrack:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200}
+  security:
+    jwt:
+      # chave em base64 com pelo menos 512 bits (HS512). Gere com: openssl rand -base64 64
+      secret: ${JWT_SECRET}
+      access-token-ttl: 15m
+    refresh-token-ttl: 7d
+    login-rate-limit:
+      max-attempts: 5
+      window: 1m
+  mail:
+    from: ${MAIL_FROM:nao-responda@worktrack.local}
+  demo:
+    enabled: ${DEMO_DATA:false}
+    password: ${DEMO_PASSWORD:}
+  billing:
+    iss-rate: 0.05
+    closing-cron: "0 0 3 1 * *"
+  tasks:
+    deadline-alert-cron: "0 0 8 * * *"
+    deadline-alert-days: 2
+  outbox:
+    poll-interval: 2s
+    batch-size: 50
+  kafka:
+    invoice-topic: worktrack.invoices
+  nfse:
+    provider: ${NFSE_PROVIDER:sandbox}
+    focus:
+      base-url: ${FOCUS_NFE_URL:https://homologacao.focusnfe.com.br}
+      token: ${FOCUS_NFE_TOKEN:}
+    prestador:
+      cnpj: ${PRESTADOR_CNPJ:00000000000191}
+      inscricao-municipal: ${PRESTADOR_IM:123456}
+      codigo-municipio: ${PRESTADOR_COD_MUNICIPIO:4106902}
+      item-lista-servico: "01.07"
+  scheduling:
+    enabled: true

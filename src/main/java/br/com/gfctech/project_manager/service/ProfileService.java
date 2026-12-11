@@ -1,38 +1,26 @@
 package br.com.gfctech.project_manager.service;
 
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
 import br.com.gfctech.project_manager.dto.ProfileDTO;
-import br.com.gfctech.project_manager.entity.UserEntity;
 import br.com.gfctech.project_manager.exceptions.UsuarioNaoEncontradoException;
 import br.com.gfctech.project_manager.repository.UserRepository;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
 
 @Service
 public class ProfileService {
 
-    @Autowired
-    private UserRepository userRepository;
+    private final UserRepository userRepository;
 
-    public ProfileDTO getProfile(Long userId) {
-        UserEntity user = userRepository.findById(userId)
-                .orElseThrow(() -> new UsuarioNaoEncontradoException("Usuário não encontrado com o ID: " + userId));
-
-        return new ProfileDTO(
-                user.getId(),
-                user.getName(),
-                user.getLogin(),
-                user.getEmail(),
-                user.getRole().name(),
-                user.getJoinDate()
-        );
+    public ProfileService(UserRepository userRepository) {
+        this.userRepository = userRepository;
     }
 
-    // public void updateProfile(Long userId, ProfileDTO profileDTO) {
-    //     UserEntity user = userRepository.findById(userId)
-    //             .orElseThrow(() -> new UsuarioNaoEncontradoException("Usuário não encontrado com o ID: " + userId));
-
-    //     user.setName(profileDTO.getName());
-    //     user.setEmail(profileDTO.getEmail());
-    //     userRepository.save(user);
-    // }
+    @Transactional(readOnly = true)
+    public ProfileDTO getProfile(Long userId) {
+        var user = userRepository.findById(userId)
+                .orElseThrow(() -> new UsuarioNaoEncontradoException("Usuário não encontrado: " + userId));
+        return new ProfileDTO(user.getId(), user.getName(), user.getLogin(), user.getEmail(),
+                user.getRole().name(), user.getJoinDate());
+    }
 }

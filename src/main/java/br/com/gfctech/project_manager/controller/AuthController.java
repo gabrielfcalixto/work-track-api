@@ -1,93 +1,71 @@
 package br.com.gfctech.project_manager.controller;
-import java.util.Map;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
+
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
-import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.*;
-import br.com.gfctech.project_manager.dto.AcessDTO;
-import br.com.gfctech.project_manager.dto.AuthenticationDTO;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import br.com.gfctech.project_manager.dto.LoginRequest;
+import br.com.gfctech.project_manager.dto.RefreshTokenRequest;
+import br.com.gfctech.project_manager.dto.ResetCodeRequest;
 import br.com.gfctech.project_manager.dto.ResetPasswordDTO;
-import br.com.gfctech.project_manager.exceptions.UsuarioNaoEncontradoException;
-import br.com.gfctech.project_manager.secury.jwt.JwtUtils;
-import br.com.gfctech.project_manager.service.UserDetailsImpl;
+import br.com.gfctech.project_manager.dto.TokenResponse;
+import br.com.gfctech.project_manager.security.RateLimiter;
+import br.com.gfctech.project_manager.service.AuthService;
 import br.com.gfctech.project_manager.service.UserService;
+import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+
 @RestController
 @RequestMapping("/auth")
-@CrossOrigin(origins = "http://localhost:4200") // Permite requisições do frontend
-@Tag(
-    name = "Autenticação", 
-    description = "Endpoints responsáveis pela autenticação de usuários. Utilize o endpoint **auth/login** para obter um token de acesso. Exemplo de credenciais: **username:** admin, **password:** admin123. exemplo de request:{\r\n" + //
-                "  \"password\": \"admin\",\r\n" + //
-                "  \"username\": \"admin123\"\r\n" + //
-                "} "
-)
+@Tag(name = "Autenticação", description = "Login, renovação de sessão e recuperação de senha")
 public class AuthController {
 
-    @Autowired
-    private AuthenticationManager authenticationManager;
+    private final AuthService authService;
+    private final UserService userService;
+    private final RateLimiter rateLimiter;
 
-    @Autowired
-    private UserService userService;
-
-    @Autowired
-    private JwtUtils jwtUtils;
-    @PostMapping("/login")
-    public ResponseEntity<?> login(@Validated @RequestBody AuthenticationDTO authDto) {
-        try {
-            Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(authDto.getLogin(), authDto.getPassword())
-            );
-    
-            UserDetailsImpl userDetails = (UserDetailsImpl) authentication.getPrincipal();
-            String token = jwtUtils.generateTokenFromUserDetailsImpl(userDetails);
-    
-            return ResponseEntity.ok(new AcessDTO(token));
-        } catch (BadCredentialsException e) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
-                Map.of("status", "error", "message", "Credenciais inválidas")
-            );
-        } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(
-                Map.of("status", "error", "message", "Erro interno no servidor")
-            );
-        }
+    public AuthController(AuthService authService, UserService userService, RateLimiter rateLimiter) {
+        this.authService = authService;
+        this.userService = userService;
+        this.rateLimiter = rateLimiter;
     }
 
-    
-    @PostMapping("/generate-reset-code")
-    public ResponseEntity<String> generateResetCode(@RequestBody Map<String, String> request) {
-        String email = request.get("email");
-        try {
-            userService.generatePasswordResetCode(email);
-            return ResponseEntity.ok().build();
-        } catch (UsuarioNaoEncontradoException e) {
-            return ResponseEntity.badRequest().body("Erro: " + e.getMessage());
-        } catch (Exception e) {
-            return ResponseEntity.internalServerError().body("Erro ao gerar o código de reset: " + e.getMessage());
-        }
-  
-  }
-    @PostMapping("/reset-password")
-    public ResponseEntity<String> resetPassword(@Validated @RequestBody ResetPasswordDTO request) {
-        try {
-            String email = request.getEmail();
-            String code = request.getCode();
-            String newPassword = request.getNewPassword();
+    @PostMapping("/login")
+    @Operation(summary = "Login", description = "Devolve um access token (JWT, 15 min) e um refresh token (7 dias).")
+    public TokenResponse login(@Valid @RequestBody LoginRequest request, HttpServletRequest http) {
+        return authService.login(request, http.getRemoteAddr());
+    }
 
-            userService.resetPassword(email, code, newPassword);
-            return ResponseEntity.ok().build();
-        } catch (UsuarioNaoEncontradoException e) {
-            return ResponseEntity.badRequest().body("Erro: " + e.getMessage());
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
-        } catch (Exception e) {
-            return ResponseEntity.internalServerError().body("Erro ao redefinir a senha: " + e.getMessage());
-        }
+    @PostMapping("/refresh")
+    @Operation(summary = "Renova a sessão", description = "O refresh token é de uso único: cada chamada devolve um novo.")
+    public TokenResponse refresh(@Valid @RequestBody RefreshTokenRequest request) {
+        return authService.refresh(request.refreshToken());
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(@Valid @RequestBody RefreshTokenRequest request) {
+        authService.logout(request.refreshToken());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/generate-reset-code")
+    @Operation(summary = "Envia código de recuperação",
+            description = "Sempre responde 202, exista ou não o e-mail, pra não expor quem tem conta.")
+    public ResponseEntity<Void> generateResetCode(@Valid @RequestBody ResetCodeRequest request, HttpServletRequest http) {
+        rateLimiter.checkAndCount("reset-code", http.getRemoteAddr());
+        userService.generatePasswordResetCode(request.email());
+        return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/reset-password")
+    public ResponseEntity<Void> resetPassword(@Valid @RequestBody ResetPasswordDTO request) {
+        // limita por e-mail: código de 6 dígitos sem limite de tentativa cai em força bruta
+        rateLimiter.checkAndCount("reset-password", request.email());
+        userService.resetPassword(request.email(), request.code(), request.newPassword());
+        return ResponseEntity.noContent().build();
     }
 }

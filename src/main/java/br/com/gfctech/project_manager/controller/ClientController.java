@@ -1,43 +1,59 @@
 package br.com.gfctech.project_manager.controller;
 
-import br.com.gfctech.project_manager.dto.ClientDTO;
-import br.com.gfctech.project_manager.dto.UserDTO;
-import br.com.gfctech.project_manager.service.ClientService;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
-
 import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import br.com.gfctech.project_manager.dto.ClientDTO;
+import br.com.gfctech.project_manager.service.ClientService;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 
 @RestController
 @RequestMapping("/clients")
+@Tag(name = "Clientes")
 public class ClientController {
 
-    @Autowired
-    private ClientService clientService;
+    private final ClientService clientService;
 
-    // Buscar todos os clientes
-    @GetMapping
-    public ResponseEntity<List<ClientDTO>> getAllClients() {
-        return ResponseEntity.ok(clientService.getAllClients());
+    public ClientController(ClientService clientService) {
+        this.clientService = clientService;
     }
 
-    // Buscar um cliente por ID
+    @GetMapping
+    public List<ClientDTO> getAllClients() {
+        return clientService.getAllClients();
+    }
+
     @GetMapping("/{id}")
     public ClientDTO getClientById(@PathVariable Long id) {
         return clientService.getClientById(id);
     }
 
-    // Criar um novo cliente
     @PostMapping
-    public ResponseEntity<ClientDTO> createClient(@RequestBody ClientDTO clientDTO) {
-        return ResponseEntity.ok(clientService.addClient(clientDTO));
+    @ResponseStatus(HttpStatus.CREATED)
+    public ClientDTO createClient(@Valid @RequestBody ClientDTO client) {
+        return clientService.addClient(client);
     }
 
-    // Atualizar um cliente existente
     @PutMapping("/{id}")
-    public ResponseEntity<ClientDTO> updateClient(@PathVariable Long id, @RequestBody ClientDTO clientDTO) {
-        return ResponseEntity.ok(clientService.updateClient(id, clientDTO));
+    public ClientDTO updateClient(@PathVariable Long id, @Valid @RequestBody ClientDTO client) {
+        return clientService.updateClient(id, client);
     }
 
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteClient(@PathVariable Long id) {
+        clientService.deleteClient(id);
+        return ResponseEntity.noContent().build();
+    }
 }

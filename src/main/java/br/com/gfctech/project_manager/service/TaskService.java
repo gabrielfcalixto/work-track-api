@@ -1,22 +1,26 @@
 package br.com.gfctech.project_manager.service;
 
-import br.com.gfctech.project_manager.dto.TaskDTO;
-import br.com.gfctech.project_manager.dto.TimeEntryDTO;
-import br.com.gfctech.project_manager.entity.ProjectEntity;
-import br.com.gfctech.project_manager.entity.TaskEntity;
-import br.com.gfctech.project_manager.entity.TimeEntryEntity;
-import br.com.gfctech.project_manager.entity.UserEntity;
-import br.com.gfctech.project_manager.enums.ProjectStatus;
-import br.com.gfctech.project_manager.enums.TaskStatus;
-import br.com.gfctech.project_manager.repository.ProjectRepository;
-import br.com.gfctech.project_manager.repository.TaskRepository;
-import br.com.gfctech.project_manager.repository.UserRepository;
+import java.util.HashSet;
+import java.util.List;
+
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
+import br.com.gfctech.project_manager.audit.Audited;
+import br.com.gfctech.project_manager.dto.TaskDTO;
+import br.com.gfctech.project_manager.entity.ProjectEntity;
+import br.com.gfctech.project_manager.entity.TaskEntity;
+import br.com.gfctech.project_manager.entity.UserEntity;
+import br.com.gfctech.project_manager.enums.ProjectStatus;
+import br.com.gfctech.project_manager.enums.TaskStatus;
+import br.com.gfctech.project_manager.exceptions.BusinessException;
+import br.com.gfctech.project_manager.exceptions.ResourceNotFoundException;
+import br.com.gfctech.project_manager.repository.ProjectRepository;
+import br.com.gfctech.project_manager.repository.TaskRepository;
+import br.com.gfctech.project_manager.repository.UserRepository;
+import br.com.gfctech.project_manager.security.CurrentUser;
+import br.com.gfctech.project_manager.security.UserDetailsImpl;
 
 @Service
 public class TaskService {
@@ -24,157 +28,121 @@ public class TaskService {
     private final TaskRepository taskRepository;
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
+    private final CurrentUser currentUser;
 
-    public TaskService(TaskRepository taskRepository, ProjectRepository projectRepository, UserRepository userRepository) {
+    public TaskService(TaskRepository taskRepository, ProjectRepository projectRepository,
+            UserRepository userRepository, CurrentUser currentUser) {
         this.taskRepository = taskRepository;
         this.projectRepository = projectRepository;
         this.userRepository = userRepository;
+        this.currentUser = currentUser;
     }
 
     @Transactional(readOnly = true)
     public List<TaskDTO> getAllTasks() {
-        return taskRepository.findAll().stream().map(TaskDTO::new).collect(Collectors.toList());
+        return taskRepository.findAll().stream().map(TaskDTO::new).toList();
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public TaskDTO getTaskById(Long id) {
-        return taskRepository.findById(id).map(TaskDTO::new)
-                .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + id));
+        return new TaskDTO(find(id));
+    }
+
+    @Transactional(readOnly = true)
+    public List<TaskDTO> getTasksByUserId(Long userId) {
+        return taskRepository.findByUserId(userId).stream().map(TaskDTO::new).toList();
     }
 
     @Transactional
-    public TaskDTO addTask(TaskDTO taskDTO) {
-        validateDates(taskDTO);
-        ProjectEntity project = projectRepository.findById(taskDTO.getProjectId())
-                .orElseThrow(() -> new RuntimeException("Projeto não encontrado com ID: " + taskDTO.getProjectId()));
-
-        Set<UserEntity> users = userRepository.findAllById(taskDTO.getAssignedUserIds()).stream().collect(Collectors.toSet());
-
-        TaskEntity taskEntity = new TaskEntity(taskDTO, project, users);
-        taskRepository.save(taskEntity);
-        return new TaskDTO(taskEntity);
-    }
-
-    @Transactional
-    public TaskDTO updateTask(Long id, TaskDTO taskDTO) {
-        validateDates(taskDTO);
-        TaskEntity task = taskRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + id));
-
-        task.setName(taskDTO.getName());
-        task.setDescription(taskDTO.getDescription());
-        task.setEstimatedHours(taskDTO.getEstimatedHours());
-        task.setStatus(taskDTO.getStatus());
-        task.setPriority(taskDTO.getPriority());
-        task.setStartDate(taskDTO.getStartDate());
-        task.setDeadline(taskDTO.getDeadline());
-
-        Set<UserEntity> users = userRepository.findAllById(taskDTO.getAssignedUserIds()).stream().collect(Collectors.toSet());
-        task.setAssignedUsers(users);
-
+    @Audited(action = "TAREFA_CRIADA", entity = "TAREFA")
+    public TaskDTO addTask(TaskDTO dto) {
+        validateDates(dto);
+        ProjectEntity project = projectRepository.findById(dto.getProjectId())
+                .orElseThrow(() -> ResourceNotFoundException.of("Projeto", dto.getProjectId()));
+        TaskEntity task = new TaskEntity();
+        task.setProject(project);
+        apply(dto, task);
         return new TaskDTO(taskRepository.save(task));
     }
+
     @Transactional
+    @Audited(action = "TAREFA_ATUALIZADA", entity = "TAREFA")
+    public TaskDTO updateTask(Long id, TaskDTO dto) {
+        validateDates(dto);
+        TaskEntity task = find(id);
+        apply(dto, task);
+        return new TaskDTO(task);
+    }
+
+    /**
+     * Quem está na tarefa pode mudar o status dela; gestor e admin mudam qualquer uma.
+     * Tarefa concluída não reabre. Quando a última tarefa fecha, o projeto fecha junto.
+     */
+    @Transactional
+    @Audited(action = "TAREFA_STATUS", entity = "TAREFA")
     public TaskDTO updateTaskStatus(Long taskId, TaskStatus newStatus) {
-        TaskEntity task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + taskId));
-    
+        TaskEntity task = find(taskId);
+        UserDetailsImpl me = currentUser.require();
+        boolean assigned = task.getAssignedUsers().stream().anyMatch(u -> u.getId().equals(me.id()));
+        if (!me.isManagerOrAdmin() && !assigned) {
+            throw new AccessDeniedException("Só quem está na tarefa pode mudar o status.");
+        }
         if (task.getStatus() == TaskStatus.CONCLUIDA && newStatus != TaskStatus.CONCLUIDA) {
-            throw new IllegalStateException("Não é possível reabrir uma tarefa já concluída.");
+            throw new BusinessException("Não é possível reabrir uma tarefa já concluída.");
         }
-    
         task.setStatus(newStatus);
-        taskRepository.save(task);
-    
-        updateProjectStatusIfNecessary(task.getProject());
-    
+        taskRepository.flush();
+        closeProjectIfDone(task.getProject());
         return new TaskDTO(task);
     }
-    
 
     @Transactional
-    public TaskDTO assignTaskToUser(Long taskId, Long userId) {
-        TaskEntity task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + taskId));
-
-        UserEntity user = userRepository.getReferenceById(userId);
+    @Audited(action = "TAREFA_ATRIBUIDA", entity = "TAREFA")
+    public TaskDTO assignUserToTask(Long taskId, Long userId) {
+        TaskEntity task = find(taskId);
+        UserEntity user = userRepository.findById(userId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Usuário", userId));
         task.getAssignedUsers().add(user);
-        taskRepository.save(task);
-
         return new TaskDTO(task);
     }
 
     @Transactional
-    public TaskDTO unassignUserFromTask(Long taskId, Long userId) {
-        TaskEntity task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + taskId));
-
-        UserEntity user = userRepository.getReferenceById(userId);
-        task.getAssignedUsers().remove(user);
-        taskRepository.save(task);
-
-        return new TaskDTO(task);
-    }
-    @Transactional
-    public void recalculateTotalHours(Long taskId) {
-        TaskEntity task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + taskId));
-    
-        // Usando o método correto para calcular as horas
-        Double totalHours = task.getTimeEntries().stream()
-                .mapToDouble(timeEntry -> timeEntry.getHoursLogged()) // Aqui você utiliza a propriedade de horas logadas
-                .sum();
-    
-        task.setTotalHours(totalHours);
-        taskRepository.save(task);
-    }
-    
-    
-    @Transactional
-    private void updateProjectStatusIfNecessary(ProjectEntity project) {
-        if (project == null) return;
-
-        boolean allCompleted = project.getTasks().stream()
-                .allMatch(task -> task.getStatus() == TaskStatus.CONCLUIDA);
-
-        if (allCompleted && project.getStatus() != ProjectStatus.CONCLUIDO) {
-            project.setStatus(ProjectStatus.CONCLUIDO);
-            projectRepository.save(project);
-        }
-    }
-
-    @Transactional
+    @Audited(action = "TAREFA_REMOVIDA", entity = "TAREFA")
     public void deleteTask(Long taskId) {
-        TaskEntity task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + taskId));
-
+        TaskEntity task = find(taskId);
         if (task.getStatus() != TaskStatus.NAO_INICIADA) {
-            throw new IllegalStateException("Não é possível excluir uma tarefa que já foi iniciada.");
+            throw new BusinessException("Não é possível excluir uma tarefa que já foi iniciada.");
         }
-
+        task.getProject().getTasks().remove(task);
         taskRepository.delete(task);
     }
 
-    public List<TaskDTO> getTasksByUserId(Long userId) {
-        return taskRepository.findByUserId(userId).stream().map(TaskDTO::new).collect(Collectors.toList());
+    private void apply(TaskDTO dto, TaskEntity task) {
+        task.setName(dto.getName());
+        task.setDescription(dto.getDescription());
+        task.setEstimatedHours(dto.getEstimatedHours());
+        task.setStatus(dto.getStatus());
+        task.setPriority(dto.getPriority());
+        task.setStartDate(dto.getStartDate());
+        task.setDeadline(dto.getDeadline());
+        task.setAssignedUsers(new HashSet<>(userRepository.findAllById(
+                dto.getAssignedUserIds() == null ? List.of() : dto.getAssignedUserIds())));
     }
 
-    private void validateDates(TaskDTO taskDTO) {
-        if (taskDTO.getStartDate().isAfter(taskDTO.getDeadline())) {
-            throw new IllegalArgumentException("A data de início não pode ser posterior à data limite.");
+    private void closeProjectIfDone(ProjectEntity project) {
+        boolean hasOpenTask = taskRepository.existsByProjectIdAndStatusNot(project.getId(), TaskStatus.CONCLUIDA);
+        if (!hasOpenTask && project.getStatus() != ProjectStatus.CONCLUIDO) {
+            project.setStatus(ProjectStatus.CONCLUIDO);
         }
     }
 
-    @Transactional
-    public void assignUserToTask(Long taskId, Long userId) {
-        TaskEntity task = taskRepository.findById(taskId)
-            .orElseThrow(() -> new RuntimeException("Tarefa não encontrada com ID: " + taskId));
-
-        UserEntity user = userRepository.findById(userId)
-            .orElseThrow(() -> new RuntimeException("Usuário não encontrado com ID: " + userId));
-
-        task.getAssignedUsers().add(user);
-        taskRepository.save(task);
+    private void validateDates(TaskDTO dto) {
+        if (dto.getStartDate().isAfter(dto.getDeadline())) {
+            throw new IllegalArgumentException("A data de início não pode ser depois do prazo.");
+        }
     }
 
+    private TaskEntity find(Long id) {
+        return taskRepository.findById(id).orElseThrow(() -> ResourceNotFoundException.of("Tarefa", id));
+    }
 }

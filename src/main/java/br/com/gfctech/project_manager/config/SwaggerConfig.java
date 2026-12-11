@@ -13,8 +13,8 @@ public class SwaggerConfig {
     @Bean
     public OpenAPI customOpenAPI() {
         return new OpenAPI()
-            .info(new Info().title("Project Manager API")
-            .description("API para gerenciamento de projetos e tarefas")
+            .info(new Info().title("WorkTrack API")
+            .description("Projetos, horas, faturamento e NFS-e")
             .version("v1"))
             .addSecurityItem(new SecurityRequirement().addList("bearerAuth"))
             .components(new io.swagger.v3.oas.models.Components()
